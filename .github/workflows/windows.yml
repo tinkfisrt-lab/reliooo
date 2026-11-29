@@ -1,40 +1,23 @@
-name: Android QEMU via Tailscale
+name: Android Rapide (Redroid + Tailscale)
 
 on:
   workflow_dispatch:
     inputs:
-      android_version_note:
-        description: "Note ou tag de session (ex: test-apk, dev-mobile)"
-        required: false
-        default: "session-android"
-      ram:
-        description: "Mémoire allouée au conteneur/VM (ex: 4G)"
-        required: false
-        default: "4G"
       duration_hours:
-        description: "Durée de maintien de la session en heures (max 5h30)"
+        description: "Durée de la session en heures (max 5)"
         required: false
         default: "4"
 
 jobs:
-  android-qemu:
+  android-fast:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Vérifier et préparer KVM
-        id: kvm_check
+      - name: Charger les modules noyau Android (binder / ashmem)
         run: |
-          if [ -e /dev/kvm ]; then
-            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
-            sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-            ls -la /dev/kvm
-            echo "has_kvm=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Attention : /dev/kvm non détecté sur ce runner. QEMU tournera sans accélération KVM."
-            echo "has_kvm=false" >> "$GITHUB_OUTPUT"
-          fi
+          sudo apt-get update
+          sudo apt-get install -y linux-modules-extra-$(uname -r)
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" || true
+          sudo modprobe ashmem_linux || true
 
       - name: Connecter le runner GitHub à Tailscale
         uses: tailscale/github-action@v2
@@ -42,37 +25,27 @@ jobs:
           authkey: ${{ secrets.TS_AUTHKEY }}
           args: --accept-routes
 
-      - name: Démarrer Android sous QEMU (Docker)
+      - name: Démarrer Redroid (Android 13 léger)
         run: |
-          # Exposition ADB (5555) et VNC (5999 -> display :99) pour accès distant via Tailscale
-          docker run -d --name android-qemu \
+          docker run -d --name redroid \
             --privileged \
-            --memory="${{ inputs.ram }}" \
             -p 5555:5555 \
-            -p 5999:5999 \
-            -e EXTRA="-display none -vnc 0.0.0.0:99" \
-            sickcodes/dock-droid
+            redroid/redroid:13.0.0-latest \
+            androidboot.redroid_width=720 \
+            androidboot.redroid_height=1280 \
+            androidboot.redroid_dpi=240 \
+            androidboot.redroid_fps=30 \
+            androidboot.redroid_gpu_mode=guest
 
-      - name: Vérifier l'état du conteneur
-        run: |
-          sleep 5
-          docker ps -a
-
-      - name: Afficher les informations de connexion Tailscale
+      - name: Afficher l'IP Tailscale
         run: |
           TS_IP=$(tailscale ip -4 | head -n 1)
           echo "=========================================="
-          echo "IP Tailscale du runner : ${TS_IP}"
-          echo "Accès VNC (écran)     : ${TS_IP}:5999"
-          echo "Accès ADB (débug/APK)  : adb connect ${TS_IP}:5555"
+          echo "IP Tailscale : ${TS_IP}"
+          echo "Connexion    : adb connect ${TS_IP}:5555 && scrcpy -s ${TS_IP}:5555"
           echo "=========================================="
-
-      - name: Afficher les logs initiaux
-        run: docker logs android-qemu
 
       - name: Garder la session active
         run: |
           HOURS="${{ inputs.duration_hours }}"
-          SECONDS=$((HOURS * 3600))
-          echo "Session maintenue pendant ${HOURS} heure(s) (${SECONDS}s)..."
-          sleep "${SECONDS}"
+          sleep $((HOURS * 3600))
