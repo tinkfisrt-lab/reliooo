@@ -12,12 +12,15 @@ jobs:
   android-fast:
     runs-on: ubuntu-latest
     steps:
-      - name: Charger les modules noyau Android (binder / ashmem)
+      - name: Préparer les modules noyau si disponibles
         run: |
+          KVER=$(uname -r)
+          echo "Noyau détecté : $KVER"
           sudo apt-get update
-          sudo apt-get install -y linux-modules-extra-$(uname -r)
-          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" || true
-          sudo modprobe ashmem_linux || true
+          sudo apt-get install -y "linux-modules-extra-$KVER" || echo "Paquet linux-modules-extra non disponible pour $KVER, poursuite..."
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" || echo "binder_linux non chargé"
+          sudo modprobe ashmem_linux || echo "ashmem_linux non chargé"
+          ls -la /dev/binder* /dev/ashmem 2>/dev/null || true
 
       - name: Connecter le runner GitHub à Tailscale
         uses: tailscale/github-action@v2
@@ -36,6 +39,12 @@ jobs:
             androidboot.redroid_dpi=240 \
             androidboot.redroid_fps=30 \
             androidboot.redroid_gpu_mode=guest
+
+      - name: Vérifier les logs Redroid
+        run: |
+          sleep 5
+          docker ps -a
+          docker logs redroid || true
 
       - name: Afficher l'IP Tailscale
         run: |
