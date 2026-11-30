@@ -1,48 +1,26 @@
-name: Windows 10 RDP via Tailscale
+name: Android Rapide (Redroid + Tailscale)
 
 on:
   workflow_dispatch:
     inputs:
-      ram:
-        description: "RAM allouée à Windows 10 (ex: 6G ou 8G)"
-        required: false
-        default: "6G"
       duration_hours:
-        description: "Durée de maintien de la session en heures (max 5)"
+        description: "Durée de la session en heures (max 5)"
         required: false
-        default: "6"
+        default: "4"
 
 jobs:
-  windows:
+  android-fast:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Vérifier et préparer KVM
+      - name: Préparer les modules noyau si disponibles
         run: |
-          if [ ! -e /dev/kvm ]; then
-            echo "ERREUR : /dev/kvm est introuvable sur ce runner."
-            exit 1
-          fi
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-          ls -la /dev/kvm
-
-      - name: Préparer le script d'installation automatique (Chrome, Git, Clavier FR)
-        run: |
-          mkdir -p "$GITHUB_WORKSPACE/oem"
-          cat << 'EOF' > "$GITHUB_WORKSPACE/oem/install.bat"
-          @echo off
-          echo Configuration du clavier en Francais (AZERTY)...
-          powershell -Command "Set-WinUserLanguageList -LanguageList fr-FR -Force"
-
-          echo Installation de Google Chrome et Git via Winget...
-          winget install --id Google.Chrome -e --silent --accept-package-agreements --accept-source-agreements
-          winget install --id Git.Git -e --silent --accept-package-agreements --accept-source-agreements
-
-          echo Installation terminee.
-          EOF
+          KVER=$(uname -r)
+          echo "Noyau détecté : $KVER"
+          sudo apt-get update
+          sudo apt-get install -y "linux-modules-extra-$KVER" || echo "Paquet linux-modules-extra non disponible pour $KVER, poursuite..."
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" || echo "binder_linux non chargé"
+          sudo modprobe ashmem_linux || echo "ashmem_linux non chargé"
+          ls -la /dev/binder* /dev/ashmem 2>/dev/null || true
 
       - name: Connecter le runner GitHub à Tailscale
         uses: tailscale/github-action@v2
@@ -50,30 +28,31 @@ jobs:
           authkey: ${{ secrets.TS_AUTHKEY }}
           args: --accept-routes
 
-      - name: Lancer Windows 10 via Docker
+      - name: Démarrer Redroid (Android 13 léger)
         run: |
-          docker run -d --name windows10 \
-            --device=/dev/kvm \
-            --cap-add=NET_ADMIN \
-            -e VERSION="10" \
-            -e RAM="${{ inputs.ram }}" \
-            -e LANGUAGE="French" \
-            -e KEYBOARD="fr-FR" \
-            -v "$GITHUB_WORKSPACE/oem:/oem" \
-            -p 3389:3389/tcp \
-            -p 3389:3389/udp \
-            dockurr/windows
+          docker run -d --name redroid \
+            --privileged \
+            -p 5555:5555 \
+            redroid/redroid:13.0.0-latest \
+            androidboot.redroid_width=720 \
+            androidboot.redroid_height=1280 \
+            androidboot.redroid_dpi=240 \
+            androidboot.redroid_fps=30 \
+            androidboot.redroid_gpu_mode=guest
 
-      - name: Vérifier l'état et les informations de connexion
+      - name: Vérifier les logs Redroid
         run: |
           sleep 5
           docker ps -a
+          docker logs redroid || true
+
+      - name: Afficher l'IP Tailscale
+        run: |
           TS_IP=$(tailscale ip -4 | head -n 1)
           echo "=========================================="
           echo "IP Tailscale : ${TS_IP}"
-          echo "Bureau à distance (RDP) : ${TS_IP}:3389"
+          echo "Connexion    : adb connect ${TS_IP}:5555 && scrcpy -s ${TS_IP}:5555"
           echo "=========================================="
-          docker logs windows10 || true
 
       - name: Garder la session active
         run: |
